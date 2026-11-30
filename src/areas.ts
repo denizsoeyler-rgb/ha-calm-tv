@@ -26,6 +26,7 @@ const GROUPS: { type: DeviceType | 'scenes'; title: string }[] = [
   { type: 'light', title: 'Lights' },
   { type: 'scenes', title: 'Scenes' },
   { type: 'switch', title: 'Plugs' },
+  { type: 'fan', title: 'Fans' },
   { type: 'cover', title: 'Curtains & blinds' },
   { type: 'climate', title: 'Climate' },
   { type: 'sensor', title: 'Doors & windows' },
@@ -35,6 +36,25 @@ const GROUPS: { type: DeviceType | 'scenes'; title: string }[] = [
 
 /** Covers that are doors: a room panel moves a cover on one press, so these stay out (see the ★ panel's `control`). */
 const DOOR_COVERS = ['garage', 'gate', 'door'];
+
+/** A ceiling light, by its name or entity id ("Deckenlicht", "Decke Büro", "Ceiling light"). */
+const CEILING = /decke|ceiling/i;
+
+/** A room's climate sensors (best first), shown under its name in the room panel. */
+type Readings = { temperature?: string[]; humidity?: string[]; co2?: string[] };
+
+/** Sensors that measure a machine, not the room: a computer's GPU or CPU. */
+const NOT_THE_ROOM = /\b(gpu|cpu)\b|gpu-|cpu-|prozessor|grafikkarte/i;
+
+/** Sensor device classes that count as a room's readings. */
+const READING_CLASSES: Record<string, keyof Readings | undefined> = {
+  temperature: 'temperature',
+  humidity: 'humidity',
+  carbon_dioxide: 'co2',
+};
+
+/** Household machines whose door sensors aren't doors of the house. */
+const APPLIANCE = /trockner|wasch|sp[üu]l|geschirr|k[üu]hl|gefrier|ofen|herd|mikrowelle|dryer|washer|washing|dishwasher|fridge|freezer|oven|microwave/i;
 
 /** Open/closed sensors shown in a room. */
 const OPENINGS = ['door', 'garage_door', 'window', 'opening'];
@@ -56,27 +76,51 @@ function iconFor(area: Area): RoomIcon {
 const capFirst = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 
 /** What a main entity is in a room, if anything. */
-function kind(e: EntityDisplay, s: HassEntity | undefined): DeviceType | 'scenes' | null {
+function kind(e: EntityDisplay, s: HassEntity | undefined): DeviceType | 'scenes' | 'lightgroup' | null {
   const domain = e.ei.split('.')[0];
   const deviceClass = s ? attributes(s, SensorAttributes).device_class : undefined;
 
   switch (domain) {
     case 'light': {
-      // A group (Hue room, HA light group) repeats its lamps: show the lamps.
+      // A group (Hue room, HA light group) repeats its lamps: the lamps are listed one by one, and
+      // the group comes first as one row that switches and dims them all together.
       const g = s ? attributes(s, LightGroupAttributes) : undefined;
 
-      return g?.entity_id?.length || g?.is_hue_group ? null : 'light';
+      return g?.entity_id?.length || g?.is_hue_group ? 'lightgroup' : 'light';
     }
 
     case 'switch': return 'switch';
+    case 'fan': return 'fan';
     case 'cover': return deviceClass && DOOR_COVERS.includes(deviceClass) ? null : 'cover';
     case 'climate': return 'climate';
-    case 'binary_sensor': return deviceClass && OPENINGS.includes(deviceClass) ? 'sensor' : null;
+    // A dryer's, washing machine's or dishwasher's door isn't a door of the house: left out.
+    case 'binary_sensor':
+      return deviceClass && OPENINGS.includes(deviceClass) && !APPLIANCE.test(`${e.ei} ${String(s?.attributes.friendly_name ?? '')}`)
+        ? 'sensor' : null;
     case 'lock': return 'lock';
     case 'camera': return 'camera';
     case 'scene': return 'scenes';
     default: return null;
   }
+}
+
+/**
+ * A light group's lamps among the room's lamps: by entity id (HA light groups), by name (Hue lists
+ * its lamps' names), or, when the group says neither, every lamp in the room (a Hue room holds them all).
+ */
+function groupMembers(s: HassEntity | undefined, lamps: DeviceConfig[]): string[] {
+  const g = s ? attributes(s, LightGroupAttributes) : undefined;
+
+  if (g?.entity_id?.length) return lamps.filter((d) => g.entity_id?.includes(d.entity)).map((d) => d.entity);
+
+  if (g?.lights?.length) {
+    const names = new Set(g.lights.map((n) => n.toLowerCase()));
+    const found = lamps.filter((d) => names.has((d.name ?? '').toLowerCase()) || [...names].some((n) => (d.name ?? '').toLowerCase().endsWith(n)));
+
+    if (found.length) return found.map((d) => d.entity);
+  }
+
+  return lamps.map((d) => d.entity);
 }
 
 /** One message to Home Assistant (a refusal rejects). */
@@ -109,7 +153,20 @@ export async function areaRooms(link: HaLink, ents: HassEntities): Promise<RoomC
   const entities = decodeList(listed, EntityDisplaySchema);
 
   // What each Area holds, by kind.
-  const byArea = new Map<string, Map<DeviceType | 'scenes', string[]>>();
+  const byArea = new Map<string, Map<DeviceType | 'scenes' | 'lightgroup', string[]>>();
+
+  // Each Area's climate sensors, for the line under the room's name (picked in readingsFor).
+  const readingCandidates = new Map<string, { key: keyof Readings; id: string; device?: string }[]>();
+  const noteReading = (area: string, id: string, s: HassEntity | undefined, device?: string) => {
+    if (!id.startsWith('sensor.') || !s) return;
+
+    if (NOT_THE_ROOM.test(`${id} ${String(s.attributes.friendly_name ?? '')}`)) return;
+    const key = READING_CLASSES[attributes(s, SensorAttributes).device_class ?? ''];
+
+    if (!key) return;
+    readingCandidates.set(area, [...(readingCandidates.get(area) ?? []), { key, id, device }]);
+  };
+  const readings = new Map<string, Readings>();
 
   for (const e of entities) {
     const device = e.di ? devices.get(e.di) : undefined;
@@ -121,27 +178,58 @@ export async function areaRooms(link: HaLink, ents: HassEntities): Promise<RoomC
     const area = e.ai ?? device?.area_id;
 
     if (!area) continue;
+    noteReading(area, e.ei, ents[e.ei], e.di ?? undefined);
     const k = kind(e, ents[e.ei]);
 
     if (!k) continue;
 
     // Controls: a device's main entity only (it has no name of its own).
-    if (e.en && k !== 'sensor' && k !== 'scenes') continue;
-    const kinds = byArea.get(area) ?? new Map<DeviceType | 'scenes', string[]>();
+    // (Light groups too: an HA light group helper has a name of its own and no device.) A plug or a
+    // fan with no device at all (a helper, a template switch: "Steckdose Schlafzimmer") is the thing
+    // itself, so it counts whatever its name. Not other kinds: a device-less thermostat is usually a
+    // room controller on top of the real one (RoomMind), which would show the heating twice.
+    const standalone = !e.di && (k === 'switch' || k === 'fan');
+
+    if (e.en && !standalone && k !== 'sensor' && k !== 'scenes' && k !== 'lightgroup') continue;
+    const kinds = byArea.get(area) ?? new Map<DeviceType | 'scenes' | 'lightgroup', string[]>();
     kinds.set(k, [...(kinds.get(k) ?? []), e.ei]);
     byArea.set(area, kinds);
   }
 
+  const floorName = new Map(floors.map((f) => [f.floor_id, f.name]));
+
+  // A room's readings, best first: its air sensors (a device that also measures humidity or CO₂)
+  // before the rest (a thermostat, a smart speaker). The panel shows the first that has a value
+  // right now, so an air sensor that's offline gives way to the next.
+  readingCandidates.forEach((list, area) => {
+    const airDevices = new Set(list.filter((c) => c.key !== 'temperature' && c.device).map((c) => c.device));
+    const ranked = (key: keyof Readings) => {
+      const of = list.filter((c) => c.key === key);
+      const air = of.filter((c) => c.device && airDevices.has(c.device));
+
+      return [...air, ...of.filter((c) => !air.includes(c))].map((c) => c.id);
+    };
+    const r: Readings = {};
+    (['temperature', 'humidity', 'co2'] as const).forEach((key) => {
+      const ids = ranked(key);
+
+      if (ids.length) r[key] = ids;
+    });
+    readings.set(area, r);
+  });
+
   return sortAreas(areas, floors).flatMap((area) => {
     const kinds = byArea.get(area.area_id);
+    const sensors = readings.get(area.area_id);
 
-    if (!kinds) return [];
+    if (!kinds && !sensors) return [];
     const room = capFirst(area.name);
     const byName = (a: DeviceConfig, b: DeviceConfig) => (a.name ?? '').localeCompare(b.name ?? '');
     const groups = GROUPS.flatMap(({ type, title }) => {
-      const ids = kinds.get(type) ?? [];
+      const ids = kinds?.get(type) ?? [];
+      const groupIds = type === 'light' ? kinds?.get('lightgroup') ?? [] : [];
 
-      if (!ids.length) return [];
+      if (!ids.length && !groupIds.length) return [];
 
       if (type === 'scenes') {
         const scenes = ids.map((id) => ({ id, name: shortName(ents[id], id, room) })).sort((a, b) => a.name.localeCompare(b.name));
@@ -152,17 +240,51 @@ export async function areaRooms(link: HaLink, ents: HassEntities): Promise<RoomC
         }];
       }
 
-      return [{ title, devices: ids.map((id): DeviceConfig => ({ type, entity: id, name: shortName(ents[id], id, room) })).sort(byName) }];
+      const devices = ids.map((id): DeviceConfig => ({ type, entity: id, name: shortName(ents[id], id, room) })).sort(byName);
+
+      // Lights: the ceiling light first, then the room's light groups (a Hue room: one row that
+      // switches and dims all its lamps; a long press lists them), then lamps in no group.
+      // A group's lamps aren't listed in the column: they go in a hidden group, kept live (so the
+      // room still counts them as lights on) and listed by the long press.
+      if (type === 'light') {
+        const ceiling = devices.filter((d) => CEILING.test(`${d.name ?? ''} ${d.entity}`));
+        const lamps = devices.filter((d) => !ceiling.includes(d));
+        const one = groupIds.length === 1;
+        const lightGroups = groupIds.map((id): DeviceConfig => ({
+          type: 'light', entity: id, group: true,
+          name: one ? 'Hue lights' : `Hue lights · ${shortName(ents[id], id, room)}`,
+          members: groupMembers(ents[id], devices),
+        }));
+        const inGroup = new Set(lightGroups.flatMap((g) => g.members ?? []));
+        const loose = lamps.filter((d) => !inGroup.has(d.entity));
+        const hidden = lamps.filter((d) => inGroup.has(d.entity));
+
+        return [
+          { title, devices: [...ceiling, ...lightGroups, ...loose] },
+          ...(hidden.length ? [{ title: 'Hue lamps', devices: hidden, hidden: true }] : []),
+        ];
+      }
+
+      return [{ title, devices }];
     });
     const locks = groups.flatMap((g) => g.devices).filter((d) => d.type === 'lock').map((d) => d.entity);
 
-    return [{ name: room, icon: iconFor(area), ...(locks.length ? { locks } : {}), groups }];
+    const floor = area.floor_id ? floorName.get(area.floor_id) : undefined;
+
+    return [{
+      name: room, icon: iconFor(area), ...(floor ? { floor } : {}), ...(sensors ? { readings: sensors } : {}),
+      ...(locks.length ? { locks } : {}), groups,
+    }];
   });
 }
 
-/** Areas by floor (lowest level first; areas without a floor last), each floor's in Home Assistant's order. */
+/**
+ * Areas by floor, top floor first (attic down to cellar, as a house is read: the room bar runs
+ * from the top of the house to the bottom), areas without a floor last; each floor's areas in Home
+ * Assistant's order.
+ */
 function sortAreas(areas: Area[], floors: Floor[]): Area[] {
-  const rank = new Map(floors.map((f, i) => [f.floor_id, [f.level ?? 1e6, i]]));
+  const rank = new Map(floors.map((f, i) => [f.floor_id, [typeof f.level === 'number' ? -f.level : 1e6, i]]));
   const key = (a: Area) => (a.floor_id ? rank.get(a.floor_id) : undefined) ?? [2e6, 0];
 
   return areas
@@ -184,11 +306,22 @@ function sortAreas(areas: Area[], floors: Floor[]): Area[] {
 export function watchAreaRooms(): void {
   if (roomsFrom !== 'areas') return;
   let waiting: HaLink | null = null;
+  /** The rooms last shown, as written; a reconnect that finds the same rooms changes nothing. */
+  let shown = '';
   const build = (link: HaLink) => {
-    roomsFromAreas(link, ha.entities)
-      .then((rooms) => setAreaRooms(rooms))
+    areaRooms(link, ha.entities)
+      .then((rooms) => {
+        // Only when they really changed: rebuilding closes an open room panel (app.ts), and a weak
+        // TV (a Fire TV stick) can drop and re-open the connection while you're setting a thermostat.
+        const written = JSON.stringify(rooms);
+
+        if (written === shown) return;
+        shown = written;
+        setAreaRooms(rooms.map(zoneFrom));
+      })
       .catch((e: unknown) => {
         console.warn('Rooms from Areas', e);
+        shown = '';
         setAreaRooms([], 'Home Assistant didn’t share its areas with this user');
       });
   };

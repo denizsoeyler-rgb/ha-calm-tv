@@ -53,6 +53,13 @@
             </intent-filter>
         </activity>
 
+        <!-- Home Assistant address and long-lived token from adb (HaSetupReceiver). DUMP: only the adb
+             shell holds it, so no other app on the TV can send one. -->
+        <receiver
+            android:name=".HaSetupReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+
         <!-- Catches the remote's Home button and brings Calm TV back. -->
         <service
             android:name=".HomeButtonService"

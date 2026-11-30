@@ -1,5 +1,6 @@
 import * as v from 'valibot';
 import { demoMode, settings, MUSIC_BACKGROUNDS, type MusicBackground } from './config';
+import { native } from './native';
 
 /**
  * The look-and-performance choices: video backgrounds, frosted glass and screen transitions (one
@@ -67,12 +68,22 @@ export function onLookChange(fn: () => void): void {
 
 const display = () => settings.config.display;
 
+/**
+ * Fire TV sticks have far less memory and GPU than the Google TV Streamer this was made on: there,
+ * live blur starts off (each TV can still turn it on in Settings → Appearance).
+ */
+const lowPower = !!native?.isFireTv?.();
+
+/**
+ * Video backgrounds start off everywhere, so the photo background (Bing's photo of the day, see
+ * wallpapers.ts) shows; Settings → Appearance turns them on.
+ */
 export function videosOn(): boolean {
-  return overrides.videos ?? display()?.videos ?? true;
+  return overrides.videos ?? display()?.videos ?? false;
 }
 
 export function glass(): Glass {
-  return overrides.glass ?? display()?.glass ?? 'blur';
+  return overrides.glass ?? display()?.glass ?? (lowPower ? 'tint' : 'blur');
 }
 
 export function transitions(): Transitions {

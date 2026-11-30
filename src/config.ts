@@ -24,6 +24,10 @@ const DeviceSchema = v.object({
   entity: EntityId,
   /** Shown name (defaults to the entity id). */
   name: v.optional(v.string()),
+  /** Light: a group of lights (a Hue room, an HA light group) that switches the room's lamps together; not counted as a light on. */
+  group: v.optional(v.boolean()),
+  /** Light group: its lamps, listed by a long press on it in the room panel. */
+  members: v.optional(v.array(EntityId)),
   /** Battery sensors; the lowest is shown (covers, locks). */
   batteries: v.optional(v.array(EntityId)),
   /** Lock: sensor saying how it was last locked. */
@@ -70,6 +74,17 @@ export const ROOM_ICONS = ['couch', 'cutlery', 'desk', 'bed', 'stairs', 'house']
 const RoomSchema = v.object({
   name: v.pipe(v.string(), v.nonEmpty('needs a name')),
   icon: v.optional(v.picklist(ROOM_ICONS, `should be one of ${ROOM_ICONS.join(', ')}`)),
+  /** The floor it's on, shown above the room bar (rooms from Areas take Home Assistant's floor). */
+  floor: v.optional(v.string()),
+  /**
+   * Sensors shown under the room's name in its panel, each a list in order of preference: the first
+   * with a value shows (rooms from Areas find them by device class, the room's air sensor first).
+   */
+  readings: v.optional(v.object({
+    temperature: v.optional(v.array(EntityId)),
+    humidity: v.optional(v.array(EntityId)),
+    co2: v.optional(v.array(EntityId)),
+  })),
   /** Summary when nothing is on (default "All off"). */
   whenIdle: v.optional(v.string()),
   /** Lock entities: the room turns amber if one is left unlocked for 10 minutes. */
@@ -80,7 +95,12 @@ const RoomSchema = v.object({
   vacuum: v.optional(v.object({ label: v.string(), vacuum: v.string(), dock: v.string() })),
   /** A binary sensor that becomes the room's urgent status while on, e.g. a garage door. */
   alert: v.optional(v.object({ entity: EntityId, text: v.string() })),
-  groups: v.array(v.object({ title: v.string(), devices: v.optional(v.array(DeviceSchema), []) })),
+  groups: v.array(v.object({
+    title: v.string(),
+    devices: v.optional(v.array(DeviceSchema), []),
+    /** Not shown as a column in the room panel (a light group's lamps, reached by a long press on it). */
+    hidden: v.optional(v.boolean()),
+  })),
 });
 
 const ConfigSchema = v.object({

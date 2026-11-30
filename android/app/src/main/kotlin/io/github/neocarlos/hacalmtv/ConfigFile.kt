@@ -49,6 +49,18 @@ object ConfigFile {
 
     private fun result(source: String, text: String) = JSONObject().put("source", source).put("text", text)
 
+    /** At most [max] bytes of the stream, as text. */
+    private fun readUpTo(input: java.io.InputStream, max: Int): String {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        while (out.size() < max) {
+            val n = input.read(buf, 0, minOf(buf.size, max - out.size()))
+            if (n < 0) break
+            out.write(buf, 0, n)
+        }
+        return String(out.toByteArray())
+    }
+
     /** The file's text, or null if Home Assistant says it doesn't exist. */
     private fun fetch(url: String): String? {
         val c = URL(url).openConnection() as HttpURLConnection
@@ -58,7 +70,8 @@ object ConfigFile {
         try {
             if (c.responseCode == 404) return null
             if (c.responseCode != 200) throw IllegalStateException("HTTP ${c.responseCode}")
-            return c.inputStream.use { s -> String(s.readNBytes(MAX_BYTES)) }
+            // Not readNBytes(): that's Android 13+, and Fire TV runs Android 11.
+            return c.inputStream.use { s -> readUpTo(s, MAX_BYTES) }
         } finally {
             c.disconnect()
         }

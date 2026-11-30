@@ -1,5 +1,6 @@
 import type { Wallpaper } from './types';
 import { groupByPhase } from './variants';
+import { native } from './native';
 
 // Auto-discover every image dropped into src/wallpapers/.
 // Add real photos there (jpg/png/webp) and they appear automatically — no code changes needed.
@@ -39,4 +40,25 @@ const found: Wallpaper[] = groupByPhase(Object.keys(modules).sort(), (path) => m
   variants: s.variants,
 }));
 
-export const wallpapers: Wallpaper[] = found.length > 0 ? found : [FALLBACK];
+/** The name of Bing's photo of the day in the background picker. */
+export const BING = 'Bing – Bild des Tages';
+
+/**
+ * On the TV, Bing's photo of the day comes first, so it's the background until another is chosen.
+ * Its address changes daily: refreshBing() swaps it in.
+ */
+const bingUrl = native?.bingWallpaper?.() ?? '';
+const bing: Wallpaper[] = bingUrl ? [{ name: BING, url: bingUrl }] : [];
+
+export const wallpapers: Wallpaper[] = [...bing, ...(found.length > 0 ? found : [FALLBACK])];
+
+/** Asks for today's Bing photo; true if its address changed (a new day). */
+export function refreshBing(): boolean {
+  const entry = wallpapers.find((w) => w.name === BING);
+  const url = native?.bingWallpaper?.() ?? '';
+
+  if (!entry || !url || url === entry.url) return false;
+  entry.url = url;
+
+  return true;
+}

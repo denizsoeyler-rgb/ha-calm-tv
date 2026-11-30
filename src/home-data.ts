@@ -1,7 +1,7 @@
 import type { HassEntities, HassEntity } from 'home-assistant-js-websocket';
 import type { Device, Zone, ZoneState } from './types';
 import { settings, type DeviceConfig, type RoomConfig, type RoomIcon } from './config';
-import { attributes, CameraAttributes, ClimateAttributes, LightAttributes, SelectAttributes, SensorAttributes } from './ha-data';
+import { attributes, CameraAttributes, ClimateAttributes, FanAttributes, LightAttributes, SelectAttributes, SensorAttributes } from './ha-data';
 
 /** A room card's summary: its color state and status line. */
 export interface ZoneSummary {
@@ -30,6 +30,8 @@ function device(d: DeviceConfig): Device {
     type: d.type,
     entity: d.entity,
     name: d.name ?? d.entity,
+    group: d.group,
+    members: d.members,
     batteries: d.batteries,
     operator: d.operator,
     keypad: d.keypad,
@@ -55,6 +57,7 @@ export function zoneFrom(r: RoomConfig): Zone {
   const groups = r.groups.map((g) => ({
     title: g.title,
     devices: g.devices.map((d) => ({ ...device(d), ...(d.scenes ? { room: r.name } : {}) })),
+    ...(g.hidden ? { hidden: true } : {}),
   }));
   const all = groups.flatMap((g) => g.devices);
   // A room's locks are the same rows as in its groups when listed there (so they share live state).
@@ -63,6 +66,8 @@ export function zoneFrom(r: RoomConfig): Zone {
   return {
     name: r.name,
     icon: ICONS[r.icon ?? 'house'] ?? zi.house,
+    floor: r.floor,
+    readings: r.readings,
     idle: r.whenIdle,
     locks,
     maint: r.maintenance,
@@ -164,6 +169,12 @@ function applyDevice(d: Device, ents: HassEntities): void {
       if (!held) d.on = s.state === 'on';
       d.status = '';
       break;
+    case 'fan': {
+      if (!held) d.on = s.state === 'on';
+      const pct = attributes(s, FanAttributes).percentage;
+      d.status = d.on ? (pct ? `On · ${Math.round(pct)}%` : 'On') : '';
+      break;
+    }
     case 'cover':
       if (!held) d.on = s.state === 'open' || s.state === 'opening';
       d.status = `${cap(s.state)}${batteryText}`;
@@ -212,7 +223,11 @@ function applyDevice(d: Device, ents: HassEntities): void {
     case 'sensor':
       if (d.entity.startsWith('binary_sensor.')) {
         d.on = s.state === 'on';
-        d.occupancy = attributes(s, SensorAttributes).device_class === 'occupancy';
+        const cls = attributes(s, SensorAttributes).device_class;
+        d.occupancy = cls === 'occupancy';
+        // Door or window, for the room card's "1 window open" (a plain "opening" goes by its name).
+        d.opening = cls === 'door' || cls === 'garage_door' || (cls !== 'window' && /tür|tuer|door|tor\b|gate/i.test(d.name))
+          ? 'door' : 'window';
         d.status = d.occupancy ? (d.on ? 'Someone there' : 'Clear') : d.on ? 'Open' : 'Closed';
       } else {
         const unit = attributes(s, SensorAttributes).unit_of_measurement ?? '';
@@ -283,6 +298,14 @@ function applySceneList(d: Device, ents: HassEntities): void {
 export function applyStates(ents: HassEntities): void {
   const now = Date.now();
 
+  // No "weather" in calm-tv.json and no weather.home: use the home's first weather entity (Met.no
+  // names it after the home, e.g. weather.forecast_home), so the weather shows without any setup.
+  if (!settings.config.weather && !ents[WEATHER]) {
+    const first = Object.keys(ents).sort().find((id) => id.startsWith('weather.'));
+
+    if (first) WEATHER = first;
+  }
+
   for (const z of zones) {
     z.groups.forEach((g) => g.devices.forEach((d) => applyDevice(d, ents)));
 
@@ -320,13 +343,29 @@ export function summarize(zone: Zone): ZoneSummary {
 
   if (zone.maintText) return { state: 'warn', status: zone.maintText };
   const devices = zone.groups.flatMap((g) => g.devices);
-  const lights = devices.filter((d) => (d.type === 'light' || d.type === 'switch') && d.on).length;
-  const windows = devices.filter((d) => d.type === 'cover' && d.on).length;
+  // Lights and plugs apart: a plug that's on (a heater, a router) isn't a light left on.
+  const lights = devices.filter((d) => d.type === 'light' && !d.group && d.on).length;
+  const plugs = devices.filter((d) => d.type === 'switch' && d.on).length;
+  const fans = devices.filter((d) => d.type === 'fan' && d.on).length;
+  // Covers are blinds and curtains; open windows and doors come from their contact sensors.
+  const blinds = devices.filter((d) => d.type === 'cover' && d.on).length;
+  const contacts = devices.filter((d) => d.type === 'sensor' && d.entity.startsWith('binary_sensor.') && !d.occupancy && d.on && !d.unavailable);
+  const windows = contacts.filter((d) => d.opening !== 'door').length;
+  const doors = contacts.filter((d) => d.opening === 'door').length;
   const bits: string[] = [];
+
+  // Something left open comes first: it's what needs you.
+  if (windows) bits.push(`${windows} window${windows > 1 ? 's' : ''} open`);
+
+  if (doors) bits.push(`${doors} door${doors > 1 ? 's' : ''} open`);
 
   if (lights) bits.push(`${lights} light${lights > 1 ? 's' : ''} on`);
 
-  if (windows) bits.push(`${windows} window${windows > 1 ? 's' : ''} open`);
+  if (plugs) bits.push(`${plugs} plug${plugs > 1 ? 's' : ''} on`);
+
+  if (fans) bits.push(`${fans} fan${fans > 1 ? 's' : ''} on`);
+
+  if (blinds) bits.push(`${blinds} blind${blinds > 1 ? 's' : ''} open`);
 
   if (bits.length) return { state: 'active', status: bits.join(' · ') };
 

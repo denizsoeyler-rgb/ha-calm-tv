@@ -5,6 +5,7 @@ import { ha } from '../ha';
 import { child } from '../dom';
 import { hint } from '../hints';
 import { slideRow } from '../row-scroll';
+import { setSlideText } from '../slide-text';
 
 const ZW = 340;
 const ZPITCH = 364;
@@ -34,6 +35,8 @@ export class SmartHomeSection implements Section {
   private tempEl!: HTMLElement;
   private subEl!: HTMLElement;
   private outEl!: HTMLElement;
+  /** The focused room's floor, above the bar ("Erdgeschoss"); empty when rooms have no floors. */
+  private floorEl!: HTMLElement;
   private first = 0;
   private signedOut = false;
   private outside: Outside = {};
@@ -52,6 +55,7 @@ export class SmartHomeSection implements Section {
         <p class="therm-sub"></p>
         <p class="therm-out"></p>
       </div>
+      <p class="zfloor"></p>
       <div class="gb" id="zbar">
         <div class="gb-mat"><div class="gb-img"></div><div class="gb-veil"></div></div>
         <div class="gb-edge"></div>
@@ -63,6 +67,7 @@ export class SmartHomeSection implements Section {
     this.tempEl = child(s, '.therm-temp');
     this.subEl = child(s, '.therm-sub');
     this.outEl = child(s, '.therm-out');
+    this.floorEl = child(s, '.zfloor');
     this.buildCards();
 
     return s;
@@ -150,7 +155,8 @@ export class SmartHomeSection implements Section {
       const { state, status } = ha.status === 'connected' ? summarize(z) : { state: 'idle' as const, status: '…' };
       card.classList.remove('z-idle', 'z-active', 'z-warn');
       card.classList.add(`z-${state}`);
-      this.statusEls[i].textContent = status;
+      // A line wider than the card ("1 window open · 3 lights on · 1 plug on") slides (slide-text.ts).
+      setSlideText(this.statusEls[i], status);
     });
   }
 
@@ -185,6 +191,7 @@ export class SmartHomeSection implements Section {
 
     slideRow(this.shelf, this.track, tx, this.cards[i]);
     this.cards[i]?.classList.add('is-focus');
+    this.floorEl.textContent = this.signedOut ? '' : zones[i]?.floor ?? '';
   }
 
   blur(): void {

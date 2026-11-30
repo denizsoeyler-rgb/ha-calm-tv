@@ -1,4 +1,4 @@
-import { wallpapers } from './wallpapers';
+import { BING, refreshBing, wallpapers } from './wallpapers';
 import { videos } from './videos';
 import { fadeWhenIdle, glass, onLookChange, showFps, transitions, videosOn } from './look';
 import { fpsCounter } from './fps';
@@ -17,7 +17,7 @@ import { native } from './native';
 import { ha, type HaLink } from './ha';
 import { attributes, forecastEntries, WeatherAttributes, type ForecastEntry, type ForecastMessage } from './ha-data';
 import { child, find, itemAt } from './dom';
-import { applyStates, onZonesChange, WEATHER } from './home-data';
+import { applyStates, onZonesChange, WEATHER, zones } from './home-data';
 import { watchAreaRooms } from './areas';
 import { conditionLabel } from './sections/weather-section';
 import { MusicPanel } from './sections/music-panel';
@@ -28,6 +28,8 @@ import { screenOrder, dashboardMode, type ScreenName } from './config';
 import { DashboardBar, DASHBOARD_BAR_H } from './dashboard-bar';
 import { hint } from './hints';
 import { sky } from './sky';
+import { TopBar, weatherWord, type TopBarAction } from './top-bar';
+import { AllAppsPanel } from './all-apps';
 
 /** A finger moved at least this far (CSS pixels) counts as a swipe, not a tap. */
 const SWIPE_MIN = 60;
@@ -65,6 +67,12 @@ export class CalmTv {
   private hintHtml?: string;
   /** Dashboard mode's tab bar (null on the TV). */
   private bar: DashboardBar | null = null;
+  /** The console-style bar along the top (on the TV; null in dashboard mode, which has its tab bar). */
+  private topBar: TopBar | null = null;
+  /** The screens, in order (see screenOrder). */
+  private order: ScreenName[] = [];
+  /** "Alle Apps" (top bar's first button and magnifier). */
+  private allApps!: AllAppsPanel;
 
   start(): void {
     // The picker offers videos while video backgrounds are on (Settings → Appearance), photos otherwise.
@@ -90,6 +98,7 @@ export class CalmTv {
     // anything. Smart Home is always made, unseen if hidden: the rooms' states, the "Outside" line and
     // the room panels hang off it.
     const order = screenOrder();
+    this.order = order;
     const at = (name: ScreenName) => order.indexOf(name);
     this.music = new MusicPanel(qs('#stage'));
 
@@ -137,6 +146,13 @@ export class CalmTv {
       });
     }
 
+    this.allApps = new AllAppsPanel(qs('#stage'), () => this.render());
+
+    if (!dashboardMode) {
+      document.documentElement.classList.add('has-xbar');
+      this.topBar = new TopBar(qs('#stage'), (a) => this.topBarAction(a), () => this.render());
+    }
+
     this.wireInput();
     this.stir();
     onLookChange(() => this.stir());
@@ -166,6 +182,7 @@ export class CalmTv {
       applyStates(ha.entities);
       const w = ha.entities[WEATHER];
       const temperature = w ? attributes(w, WeatherAttributes).temperature : undefined;
+      this.topBar?.setStatus(this.houseLine(temperature, w?.state));
       this.home.setOutside(temperature === undefined || !w ? {} : { temp: temperature, condition: conditionLabel(w.state) });
       weather?.setCurrent(temperature === undefined || !w ? null : { condition: w.state, temperature });
       this.appsSection.setWeather(temperature === undefined || !w ? null : { condition: w.state, temperature });
@@ -198,10 +215,14 @@ export class CalmTv {
     });
 
     // Forecasts aren't entity states; subscribe once per connection (the library resubscribes after a drop).
-    // Not at all without the Weather screen.
+    // Not at all without the Weather screen. It waits until the weather entity is among the states:
+    // without "weather" in calm-tv.json it's found among them (see applyStates), so it may not be
+    // known yet at the moment of connecting.
     const subscribed = new WeakSet<HaLink>();
-    ha.onConnected((conn) => {
-      if (!weather || subscribed.has(conn)) return;
+    const subscribeForecasts = () => {
+      const conn = ha.connection;
+
+      if (!weather || !conn || subscribed.has(conn) || !ha.entities[WEATHER]) return;
       subscribed.add(conn);
 
       const sub = (forecast_type: 'daily' | 'hourly', fn: (f: ForecastEntry[]) => void) =>
@@ -215,11 +236,71 @@ export class CalmTv {
 
       sub('daily', (f) => weather.setDaily(f));
       sub('hourly', (f) => weather.setHourly(f));
-    });
+    };
+
+    ha.onConnected(subscribeForecasts);
+    ha.onEntities(subscribeForecasts);
 
     // "Left unlocked" depends on time passing, not just on new states.
     window.setInterval(update, 60000);
+
+    // Bing's photo of the day: a new one after midnight, shown at once if it's the background.
+    window.setInterval(() => {
+      if (refreshBing() && this.bgMode === 'photo' && wallpapers[this.wp]?.name === BING) this.showPhoto(this.wp);
+    }, 30 * 60000);
     ha.start();
+  }
+
+  /**
+   * The top bar's line under the name: lights on and the weather, e.g. "3 Lichter an · 4° Bewölkt".
+   * Counted the way the room cards count their lights (see summarize in home-data.ts; plugs apart),
+   * so the bar and the rooms always agree; each entity once.
+   */
+  private houseLine(temperature: number | undefined, condition: string | undefined): string {
+    if (ha.status !== 'connected') return '';
+    const on = new Set(
+      zones.flatMap((z) => z.groups.flatMap((g) => g.devices))
+        .filter((d) => d.type === 'light' && !d.group && d.on)
+        .map((d) => d.entity),
+    );
+    const lights = on.size;
+    const parts = [lights === 1 ? '1 Licht an' : `${lights} Lichter an`];
+
+    if (temperature !== undefined) parts.push(`${Math.round(temperature)}° ${condition ? weatherWord(condition) : ''}`.trim());
+
+    return parts.join(' · ');
+  }
+
+  /** A top bar button was pressed. */
+  private topBarAction(a: TopBarAction): void {
+    const show = (name: ScreenName) => {
+      const i = this.order.indexOf(name);
+
+      this.topBar?.leave(false);
+      this.closePanels();
+
+      if (i >= 0) this.goTo(i);
+      this.render();
+    };
+
+    const allApps = (search: boolean) => {
+      this.topBar?.leave(false);
+      this.render();
+      this.allApps.show(search);
+    };
+
+    switch (a) {
+      case 'library': allApps(false); break;
+      case 'smarthome': show('smarthome'); break;
+      case 'store': native?.openStore?.(); break;
+      // The TV's own search can't be opened by other apps on a Fire TV: search the apps here.
+      case 'search': allApps(true); break;
+      case 'settings':
+        this.topBar?.leave(false);
+        this.render();
+        this.settings.show();
+        break;
+    }
   }
 
   /** Someone rang: video in Calm TV's corner, or over whatever app is on screen. */
@@ -245,6 +326,16 @@ export class CalmTv {
     });
     const s = this.sections[this.secIndex];
     const n = s.count();
+    const screen = this.order[this.secIndex];
+    this.topBar?.setActive(screen === 'smarthome' ? 'smarthome' : null);
+
+    // While the top bar has the remote, the screen below shows no focus.
+    if (this.topBar?.focused) {
+      s.blur();
+      this.bar?.setActive(this.secIndex);
+
+      return;
+    }
 
     if (n > 0) {
       this.cols[this.secIndex] = Math.max(0, Math.min(this.cols[this.secIndex], n - 1));
@@ -529,6 +620,12 @@ export class CalmTv {
         return;
       }
 
+      if (this.allApps.isOpen()) {
+        this.allApps.handleKey(e);
+
+        return;
+      }
+
       if (this.picker.isOpen()) {
         this.picker.handleKey(e);
 
@@ -568,6 +665,26 @@ export class CalmTv {
           e.preventDefault();
           this.closeLaunch();
         } else if (k.startsWith('Arrow')) e.preventDefault();
+
+        return;
+      }
+
+      // The top bar has the remote (see top-bar.ts).
+      if (this.topBar?.focused) {
+        this.topBar.handleKey(e);
+
+        return;
+      }
+
+      // ↑ on the first screen goes up into the top bar (instead of round to the last screen).
+      if (k === 'ArrowUp' && this.topBar && this.secIndex === 0) {
+        e.preventDefault();
+
+        if (!isHeld(e)) {
+          this.topBar.enter();
+          this.render();
+          this.hideHint();
+        }
 
         return;
       }
@@ -675,7 +792,7 @@ export class CalmTv {
   /** After a while without input the screens' bars fade (see html.calm in style.css), unless something's open. */
   private rest(): void {
     const busy = this.picker.isOpen() || this.settings.isOpen() || this.detail.isOpen() || this.music.isOpen()
-      || this.appsSection.arranging || this.overlay !== null;
+      || this.appsSection.arranging || this.overlay !== null || !!this.topBar?.focused || this.allApps.isOpen();
 
     if (busy) this.restTimer = window.setTimeout(() => this.rest(), REST_AFTER * 1000);
     else document.documentElement.classList.add('calm');
@@ -689,6 +806,8 @@ export class CalmTv {
    */
   private checkHomeService(): void {
     const note = document.getElementById('serviceNote');
+    // The top bar's Settings button shows a green dot while the service is off.
+    this.topBar?.setNotice(!!native?.homeServiceOn && !native.homeServiceOn());
 
     if (!native?.homeServiceOn || native.homeServiceOn()) {
       note?.remove();
@@ -716,6 +835,8 @@ export class CalmTv {
 
   /** Closes whatever panel is open: the background picker, Settings, a room, Music, arranging. */
   private closePanels(): void {
+    if (this.allApps?.isOpen()) this.allApps.close();
+
     if (this.picker.isOpen()) this.picker.close();
 
     if (this.settings.isOpen()) this.settings.close();
@@ -735,6 +856,7 @@ export class CalmTv {
   /** Home button: close anything open and return to the app dock. */
   private goHome(): void {
     this.closePanels();
+    this.topBar?.leave(false);
 
     if (this.secIndex !== 0) {
       this.secIndex = 0;

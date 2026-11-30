@@ -41,3 +41,6 @@ src/demo-media/*
 # Local tools and design drafts
 .claude/
 mockups/
+
+# Screenshots from the TV while testing (they show a real home)
+screenshots/

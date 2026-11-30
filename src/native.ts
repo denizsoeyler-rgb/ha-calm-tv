@@ -37,6 +37,20 @@ interface CalmTvNative {
   installedAt?(): number;
   /** Opens the TV's accessibility settings, where the Home button service is switched on. */
   openAccessibilitySettings?(): void;
+  /** True on a Fire TV (Fire OS), false on Android TV / Google TV. */
+  isFireTv?(): boolean;
+  /** A Home Assistant long-lived access token given with adb, or "" to use HA's sign-in page. */
+  haToken?(): string;
+  /** Forgets that token. */
+  forgetHaToken?(): void;
+  /** The address of Bing's photo of the day (1920×1080), or "" if it couldn't be found yet. */
+  bingWallpaper?(): string;
+  /** The name the TV was given in its own settings, or "". */
+  deviceName?(): string;
+  /** Opens Google Play, or Amazon's Appstore on a Fire TV; false if there's no store. */
+  openStore?(): boolean;
+  /** Opens the TV's own search; false if it has none an app can open. */
+  openSearch?(): boolean;
 }
 
 declare global {

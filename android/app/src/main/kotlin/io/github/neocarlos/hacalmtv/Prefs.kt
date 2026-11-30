@@ -9,6 +9,7 @@ object Prefs {
     private const val KEY_GOOGLE_HOME = "usingGoogleHome"
     private const val KEY_HA_URL = "haUrl"
     private const val KEY_MA_HANDOFF = "maHandoff"
+    private const val KEY_HA_TOKEN = "haToken"
 
     /**
      * True while you've switched to Google's home screen from Calm TV's Settings.
@@ -43,6 +44,19 @@ object Prefs {
         val url = normalizeUrl(raw) ?: return null
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString(KEY_HA_URL, url).apply()
         return url
+    }
+
+    /**
+     * A Home Assistant long-lived access token, given with adb (HaSetupReceiver), or "". With one,
+     * the page connects with it instead of HA's sign-in page. Kept only in the app's private storage.
+     */
+    fun haToken(context: Context): String =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getString(KEY_HA_TOKEN, "").orEmpty()
+
+    fun setHaToken(context: Context, token: String) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().apply {
+            if (token.isEmpty()) remove(KEY_HA_TOKEN) else putString(KEY_HA_TOKEN, token)
+        }.apply()
     }
 
     /** "192.168.1.20:8123/" → "http://192.168.1.20:8123". Only scheme, host and port are kept. */

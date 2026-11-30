@@ -100,18 +100,59 @@ class NativeBridge(private val activity: Activity) {
     }
 
     /**
-     * Switches to Google's home screen. The Home button service leaves it alone until Calm TV
-     * is opened again (from Google's apps row), which switches back.
+     * Switches to the TV's own home screen (Google's, or Amazon's on a Fire TV). The Home button
+     * service leaves it alone until Calm TV is opened again (from the apps row), which switches back.
      */
     @JavascriptInterface
     fun openGoogleHome() {
         Prefs.setUsingGoogleHome(activity, true)
-        Log.i(TAG, "Switching to Google's home screen")
-        val intent = Intent(Intent.ACTION_MAIN)
-            .addCategory(Intent.CATEGORY_HOME)
-            .setClassName(GOOGLE_LAUNCHER, "$GOOGLE_LAUNCHER.home.HomeActivity")
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        Log.i(TAG, "Switching to the TV's own home screen")
+        val intent = Platform.stockHomeIntent()
         activity.runOnUiThread { activity.startActivity(intent) }
+    }
+
+    /** The long-lived access token given with adb (see HaSetupReceiver), or "" to use HA's sign-in page. */
+    @JavascriptInterface
+    fun haToken(): String = Prefs.haToken(activity)
+
+    /** Forgets that token (Settings → sign out, or Home Assistant refused it). */
+    @JavascriptInterface
+    fun forgetHaToken() = Prefs.setHaToken(activity, "")
+
+    /** Bing's photo of the day (see BingWallpaper), or "" if it couldn't be found yet. */
+    @JavascriptInterface
+    fun bingWallpaper(): String = BingWallpaper.url(activity)
+
+    /** True on a Fire TV (Fire OS), false on Android TV / Google TV. */
+    @JavascriptInterface
+    fun isFireTv(): Boolean = Platform.isFireTv
+
+    /** The name the TV was given in its settings ("Living room TV"), or "" if it has none. */
+    @JavascriptInterface
+    fun deviceName(): String =
+        android.provider.Settings.Global.getString(activity.contentResolver, "device_name").orEmpty()
+
+    /** Opens the app store: Google Play if installed, else Amazon's Appstore. False if there's neither. */
+    @JavascriptInterface
+    fun openStore(): Boolean = Platform.stores.any { launch(it) }
+
+    /** Opens the TV's own search. False if the TV has none that can be opened from an app. */
+    @JavascriptInterface
+    fun openSearch(): Boolean {
+        val candidates = listOf(
+            Intent("android.search.action.GLOBAL_SEARCH"),
+            Intent(Intent.ACTION_ASSIST),
+        )
+        val intent = candidates.firstOrNull { it.resolveActivity(pm) != null } ?: return false
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        activity.runOnUiThread {
+            try {
+                activity.startActivity(intent)
+            } catch (e: Exception) {
+                Log.w(TAG, "Search didn't open", e)
+            }
+        }
+        return true
     }
 
     /** True while Calm TV is the app on screen. */
@@ -187,6 +228,5 @@ class NativeBridge(private val activity: Activity) {
 
     companion object {
         private const val TAG = "CalmTV"
-        const val GOOGLE_LAUNCHER = "com.google.android.apps.tv.launcherx"
     }
 }

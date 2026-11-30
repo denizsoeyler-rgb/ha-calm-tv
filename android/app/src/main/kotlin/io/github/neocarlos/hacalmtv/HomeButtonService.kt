@@ -132,11 +132,12 @@ class HomeButtonService : AccessibilityService() {
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
         val cls = event.className?.toString().orEmpty()
-        if (pkg == GOOGLE_LAUNCHER) Log.i(TAG, "Google launcher window: $cls")
-        // Only Google's main home screen: leave its other screens (search, profiles, etc.) alone.
-        // Leave it alone if Google's home screen was chosen in Calm TV's Settings.
-        if (pkg == GOOGLE_LAUNCHER && cls.endsWith(".home.HomeActivity") && !Prefs.usingGoogleHome(this)) {
-            showCalmTv("google home appeared")
+        if (pkg == Platform.stockLauncher) Log.i(TAG, "Stock launcher window: $cls")
+        // Only the stock launcher's main home screen (Google's or Amazon's, see Platform): leave its
+        // other screens (search, profiles, etc.) alone. Leave it alone too if the TV's own home screen
+        // was chosen in Calm TV's Settings.
+        if (Platform.isStockHome(pkg, cls) && !Prefs.usingGoogleHome(this)) {
+            showCalmTv("stock home appeared")
         }
     }
 
@@ -153,7 +154,6 @@ class HomeButtonService : AccessibilityService() {
     companion object {
         private const val TAG = "CalmTV"
         private const val KEY_TAG = "CalmTVKeys"
-        private const val GOOGLE_LAUNCHER = "com.google.android.apps.tv.launcherx"
 
         /** The running service, if Android has it enabled. */
         @Volatile

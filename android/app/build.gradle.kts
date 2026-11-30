@@ -8,7 +8,7 @@ android {
 
     defaultConfig {
         applicationId = "io.github.neocarlos.hacalmtv"
-        minSdk = 31
+        minSdk = 30 // Android 11: Fire TV (Fire OS 8) as well as Android TV / Google TV
         targetSdk = 35
         versionCode = 3
         versionName = "0.3.0"

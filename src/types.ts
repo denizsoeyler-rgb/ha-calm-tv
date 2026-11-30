@@ -22,7 +22,7 @@ export interface Wallpaper {
 }
 
 /** light, switch: on/off. cover: curtains/blinds. lock, sensor: status only. scene: a scene picker (an HA select entity, e.g. from Hue). */
-export const DEVICE_TYPES = ['light', 'switch', 'lock', 'camera', 'climate', 'cover', 'sensor', 'scene'] as const;
+export const DEVICE_TYPES = ['light', 'switch', 'fan', 'lock', 'camera', 'climate', 'cover', 'sensor', 'scene'] as const;
 
 export type DeviceType = (typeof DEVICE_TYPES)[number];
 
@@ -31,6 +31,10 @@ export interface Device {
   type: DeviceType;
   /** The Home Assistant entity this row shows and controls. */
   entity: string;
+  /** Light: a group (Hue room, HA light group) switching the room's lamps together; not counted as a light on. */
+  group?: boolean;
+  /** Light group: its lamps' entities (in the room's hidden group), listed by a long press. */
+  members?: string[];
   /** Battery sensors for the status line (the lowest is shown). */
   batteries?: string[];
   /** Lock: the sensor that says how it was last locked ("Manual Lock"). */
@@ -61,6 +65,8 @@ export interface Device {
   room?: string;
   /** Sensor: an occupancy sensor (Someone there / Clear) rather than a door. */
   occupancy?: boolean;
+  /** Sensor: a door or a window (from its device class, else its name), for the room card. */
+  opening?: 'door' | 'window';
   picked?: string;
   unavailable?: boolean;
   /** Status line under the name. */
@@ -74,12 +80,18 @@ export interface Device {
 export interface SubGroup {
   title: string;
   devices: Device[];
+  /** Kept live but not shown as a column (a light group's lamps, reached by a long press on it). */
+  hidden?: boolean;
 }
 
 export interface Zone {
   name: string;
   /** Inline SVG line icon. */
   icon: string;
+  /** The floor it's on (Home Assistant's floor name), if known. */
+  floor?: string;
+  /** Sensor entities for the room's temperature, humidity and CO₂ (best first), shown in its panel. */
+  readings?: { temperature?: string[]; humidity?: string[]; co2?: string[] };
   /** Summary when nothing is on (e.g. "All off · curtains closed"). */
   idle?: string;
   /** Locks that turn the room amber when left unlocked. */

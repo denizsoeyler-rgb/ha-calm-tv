@@ -5,6 +5,7 @@ import { playCamera, type CameraStream } from '../camera-stream';
 import { child, find } from '../dom';
 import { FocusGroup } from '../focus';
 import { hint } from '../hints';
+import { remeasureSlide, setSlideText } from '../slide-text';
 
 const wrap = (inner: string) =>
   `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${inner}</svg>`;
@@ -18,7 +19,9 @@ const lockClosed = `<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M
 const lockOpen = `<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 7-1.6"/>`;
 const curtainClosed = `<path d="M3 4h18"/><path d="M5 4v16M19 4v16"/><path d="M5 4c2 4 2 12 0 16M19 4c-2 4-2 12 0 16"/><path d="M12 4v16M9 4c1.5 4 1.5 12 0 16M15 4c-1.5 4-1.5 12 0 16"/>`;
 const curtainOpen = `<path d="M3 4h18"/><path d="M5 4v16M19 4v16"/><path d="M5 4c3 4 3 12 0 16M19 4c-3 4-3 12 0 16"/>`;
-const PALETTE = `<path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.6-.8 1.6-1.6 0-.5-.2-.8-.5-1.2-.3-.4-.5-.7-.5-1.2 0-.9.7-1.6 1.6-1.6H16a5 5 0 0 0 5-5c0-4-4-7.4-9-7.4z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="14.5" cy="7" r="1"/><circle cx="17" cy="11" r="1"/>`;
+const FAN = `<circle cx="12" cy="12" r="1.6"/><path d="M12 10.4c-.6-2.6.3-6.4 3.2-6.4 2.4 0 2.6 3.4.2 5.1M13.6 12.4c2.6.6 5.6 3.1 4.2 5.6-1.2 2.1-4.1.4-4.4-2.5M10.6 12.8c-1.9 1.9-5.6 3-7-.6-.9-2.3 2.4-3.3 4.8-1.8"/>`;
+const DROP =`<path d="M12 3.5c3 3.8 6 7.3 6 10.5a6 6 0 0 1-12 0c0-3.2 3-6.7 6-10.5z"/>`;
+const PALETTE =`<path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.6-.8 1.6-1.6 0-.5-.2-.8-.5-1.2-.3-.4-.5-.7-.5-1.2 0-.9.7-1.6 1.6-1.6H16a5 5 0 0 0 5-5c0-4-4-7.4-9-7.4z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="14.5" cy="7" r="1"/><circle cx="17" cy="11" r="1"/>`;
 const PERSON = `<circle cx="12" cy="7" r="3.5"/><path d="M5 20.5c.6-3.9 3.4-6.5 7-6.5s6.4 2.6 7 6.5"/>`;
 const garage = `<path d="M3 10l9-6 9 6v10H3z"/><path d="M7 20v-8h10v8M7 15h10"/>`;
 
@@ -26,6 +29,7 @@ function deviceIcon(d: Device): string {
   switch (d.type) {
     case 'light': return wrap(BULB + (d.on ? '' : SLASH));
     case 'switch': return wrap(POWER + (d.on ? '' : SLASH));
+    case 'fan': return wrap(FAN + (d.on ? '' : SLASH));
     case 'lock': return wrap(d.locked === false ? lockOpen : lockClosed);
     case 'camera': return wrap(CAM);
     case 'climate': return wrap(THERMO);
@@ -42,6 +46,7 @@ function rowClass(d: Device): string {
   switch (d.type) {
     case 'light':
     case 'switch':
+    case 'fan':
     case 'cover': return d.on ? 'd-on' : 'd-off';
     case 'camera': return 'd-camera'; // Nest cameras always report "streaming": not worth highlighting
     case 'lock': return d.locked === false ? 'd-unlock' : 'd-lock';
@@ -68,6 +73,8 @@ export class ZoneDetail {
   private el: HTMLElement;
   private colsEl!: HTMLElement;
   private titleEl!: HTMLElement;
+  /** Temperature, humidity and CO₂ under the room's name (rooms with such sensors only). */
+  private readingsEl!: HTMLElement;
   private footEl!: HTMLElement;
   private closeEl!: HTMLElement;
   private controlEl!: HTMLElement;
@@ -95,7 +102,7 @@ export class ZoneDetail {
       <div class="detail-scrim"></div>
       <div class="detail-panel">
         <div class="detail-head">
-          <div class="detail-title"></div>
+          <div><div class="detail-title"></div><div class="detail-readings"></div></div>
           <button class="detail-close" data-focus="close" aria-label="Close">${wrap('<path d="M6 6l12 12M18 6L6 18"/>')}</button>
         </div>
         <div class="detail-cols"></div>
@@ -105,6 +112,7 @@ export class ZoneDetail {
     mount.appendChild(this.el);
     this.colsEl = child(this.el, '.detail-cols');
     this.titleEl = child(this.el, '.detail-title');
+    this.readingsEl = child(this.el, '.detail-readings');
     this.footEl = child(this.el, '.detail-foot');
     this.closeEl = child(this.el, '.detail-close');
     this.controlEl = child(this.el, '.detail-control');
@@ -115,11 +123,97 @@ export class ZoneDetail {
       if (e.target === this.controlEl) this.closeControl();
     });
 
-    this.nav = new FocusGroup(child(this.el, '.detail-panel'), { onBack: () => this.close() });
+    this.nav = new FocusGroup(child(this.el, '.detail-panel'), {
+      onBack: () => this.close(),
+      onKey: (e, focused) => this.groupPress(e, focused),
+    });
     this.ctlNav = new FocusGroup(this.controlEl, {
       onBack: () => this.closeControl(),
       onKey: (e) => this.controlKey(e),
     });
+    // The end of a press on a light group: short (switch or dim it, as usual) or long (its lamps).
+    document.addEventListener('keyup', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') this.groupRelease();
+    });
+  }
+
+  // ---------- a light group: short press as usual, long press lists its lamps ----------
+
+  /** A press of OK on a light group that hasn't decided yet between short and long. */
+  private pressing: { ci: number; ri: number; timer: number } | null = null;
+  /** The light group whose lamps are listed (in the control card), or null. */
+  private listing: Device | null = null;
+
+  private groupPress(e: KeyboardEvent, focused: string | null): boolean {
+    if ((e.key !== 'Enter' && e.key !== ' ') || !focused?.startsWith('device-')) return false;
+    const [ci, ri] = focused.slice(7).split('-').map(Number);
+    const d = this.columns[ci]?.[ri];
+
+    if (!d?.group || !d.members?.length || d.unavailable) return false;
+    e.preventDefault();
+
+    if (this.pressing || e.repeat) return true;
+    // Held for 0.6 s: the lamps. Let go sooner: what OK always does (see groupRelease).
+    const timer = window.setTimeout(() => {
+      this.pressing = null;
+      this.openMembers(d);
+    }, 600);
+    this.pressing = { ci, ri, timer };
+
+    return true;
+  }
+
+  private groupRelease(): void {
+    const p = this.pressing;
+
+    if (!p) return;
+    clearTimeout(p.timer);
+    this.pressing = null;
+    this.activate(p.ci, p.ri);
+  }
+
+  /** The light group's lamps, each switched on or off with OK. */
+  private openMembers(group: Device): void {
+    this.listing = group;
+    this.controlDevice = group;
+    this.controlEl.hidden = false;
+    this.controlEl.classList.add('open');
+    this.renderMembers(null);
+  }
+
+  private memberDevices(group: Device): Device[] {
+    const all = this.zone?.groups.flatMap((g) => g.devices) ?? [];
+
+    return (group.members ?? []).flatMap((id) => all.find((d) => d.entity === id && !d.group) ?? []);
+  }
+
+  /** Draws the lamp list; keeps the focus on [keep] (a lamp's id) when given. */
+  private renderMembers(keep: string | null): void {
+    const group = this.listing;
+
+    if (!group) return;
+    const lamps = this.memberDevices(group);
+    this.controlEl.innerHTML = `
+      <div class="ctl-card ctl-scene ctl-members">
+        <div class="ctl-name">${group.name}</div>
+        <div class="scene-list">${lamps.map((d, i) => `
+          <div class="scene-opt member${d.on ? ' picked' : ''}" data-focus="lamp-${i}">
+            <span class="m-icon">${deviceIcon(d)}</span><span class="m-name">${d.name}</span><span class="m-state">${d.unavailable ? 'Unavailable' : d.on ? (d.brightness !== undefined ? `On · ${d.brightness}%` : 'On') : 'Off'}</span>
+          </div>`).join('')}</div>
+        <div class="ctl-hint">OK switches a lamp · Back closes</div>
+      </div>`;
+    this.controlEl.querySelectorAll<HTMLElement>('.member').forEach((el, i) =>
+      el.addEventListener('click', () => this.toggleMember(lamps[i], `lamp-${i}`)),
+    );
+    this.ctlNav.focus(keep ?? 'lamp-0');
+  }
+
+  private toggleMember(d: Device | undefined, focusId: string): void {
+    if (!d || d.unavailable) return;
+    d.on = !d.on;
+    d.holdUntil = Date.now() + HOLD_MS;
+    ha.call('light', d.on ? 'turn_on' : 'turn_off', { entity_id: d.entity });
+    this.renderMembers(focusId);
   }
 
   isOpen(): boolean {
@@ -129,11 +223,13 @@ export class ZoneDetail {
   openZone(zone: Zone): void {
     this.zone = zone;
     this.titleEl.textContent = zone.name;
-    this.columns = zone.groups.map((g) => g.devices);
+    // Hidden groups (a light group's lamps) stay out of the columns: a long press lists them.
+    const shown = zone.groups.filter((g) => !g.hidden);
+    this.columns = shown.map((g) => g.devices);
     this.colEls = [];
     this.colsEl.innerHTML = '';
 
-    zone.groups.forEach((g, ci) => {
+    shown.forEach((g, ci) => {
       const col = document.createElement('div');
       col.className = 'dcol';
       const list = document.createElement('div');
@@ -153,13 +249,18 @@ export class ZoneDetail {
       this.colEls.push(els);
     });
     this.paintFooter();
+    this.paintReadings();
 
     this.open = true;
     this.el.classList.add('open');
+    // The rows were drawn before the panel showed: now they have a width to slide in.
+    this.colsEl.querySelectorAll<HTMLElement>('.slide').forEach(remeasureSlide);
     this.nav.focus('device-0-0');
   }
 
   close(): void {
+    if (this.pressing) clearTimeout(this.pressing.timer);
+    this.pressing = null;
     this.closeControl();
     this.open = false;
     this.el.classList.remove('open');
@@ -172,12 +273,50 @@ export class ZoneDetail {
     if (!this.open) return;
     this.columns.forEach((col, ci) => col.forEach((d, ri) => this.paintRow(this.colEls[ci][ri], d)));
     this.paintFooter();
+    this.paintReadings();
     this.render();
     const d = this.controlDevice;
 
-    if (d?.type === 'light') this.updateLightControl();
+    if (this.listing) this.renderMembers(this.ctlNav.id);
+    else if (d?.type === 'light') this.updateLightControl();
 
     if (d?.type === 'climate') this.updateClimateControl();
+  }
+
+  /**
+   * The room's temperature, humidity and CO₂, live from its sensors. CO₂ gets a dot for the air:
+   * green below 1000 ppm, amber to 1400 (time to air the room), red above.
+   */
+  private paintReadings(): void {
+    const r = this.zone?.readings;
+    // The first sensor in the list (best first, see areas.ts) that has a value right now.
+    const value = (ids?: string[]) => {
+      for (const id of ids ?? []) {
+        const s = ha.entities[id];
+        const n = s ? parseFloat(s.state) : NaN;
+
+        if (Number.isFinite(n)) return n;
+      }
+
+      return undefined;
+    };
+    const de = (n: number, digits: number) => n.toLocaleString('de-DE', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+    const t = value(r?.temperature);
+    const h = value(r?.humidity);
+    const c = value(r?.co2);
+    const parts: string[] = [];
+
+    if (t !== undefined) parts.push(`<span class="rd">${wrap(THERMO)}${de(t, 1)} °C</span>`);
+
+    if (h !== undefined) parts.push(`<span class="rd">${wrap(DROP)}${de(h, 0)} %</span>`);
+
+    if (c !== undefined) {
+      const air = c < 1000 ? 'good' : c < 1400 ? 'fair' : 'poor';
+      parts.push(`<span class="rd rd-co2 ${air}"><i></i>CO₂ ${de(c, 0)} ppm</span>`);
+    }
+
+    this.readingsEl.innerHTML = parts.join('');
+    this.readingsEl.hidden = !parts.length;
   }
 
   private paintFooter(): void {
@@ -186,15 +325,29 @@ export class ZoneDetail {
     this.footEl.style.display = f ? '' : 'none';
   }
 
+  /**
+   * A device row: icon, name and status. The markup is only rebuilt when the icon or the chevron
+   * changes; name and status are set as sliding text (slide-text.ts), so a long name ("Tischleuchte
+   * rechts Schlafzimmer") can be read, and new states from Home Assistant don't restart the slide.
+   */
   private paintRow(row: HTMLElement, d: Device): void {
     row.className = `drow ${rowClass(d)}`;
     const status = d.status ?? '';
-    row.innerHTML =
-      `<div class="dicon">${deviceIcon(d)}</div>` +
-      `<div class="dmeta"><div class="dname">${d.name}</div>` +
-      (status ? `<div class="dstatus">${status}</div>` : '') +
-      `</div>` +
-      (hasControl(d) ? `<div class="dchev">${wrap('<path d="M9 6l6 6-6 6"/>')}</div>` : '');
+    const icon = deviceIcon(d);
+    const key = `${icon}|${hasControl(d)}`;
+
+    if (row.dataset.key !== key) {
+      row.dataset.key = key;
+      row.innerHTML =
+        `<div class="dicon">${icon}</div>` +
+        `<div class="dmeta"><div class="dname"></div><div class="dstatus"></div></div>` +
+        (hasControl(d) ? `<div class="dchev">${wrap('<path d="M9 6l6 6-6 6"/>')}</div>` : '');
+    }
+
+    setSlideText(child(row, '.dname'), d.name);
+    const st = child(row, '.dstatus');
+    setSlideText(st, status);
+    st.hidden = !status;
   }
 
   /** Repainting a row resets its classes; this puts the focus back. */
@@ -222,7 +375,7 @@ export class ZoneDetail {
     }
 
     // Locks and sensors are status only.
-    if (d.type === 'light' || d.type === 'switch') {
+    if (d.type === 'light' || d.type === 'switch' || d.type === 'fan') {
       d.on = !d.on;
       d.holdUntil = Date.now() + HOLD_MS;
       ha.call(domainOf(d), d.on ? 'turn_on' : 'turn_off', { entity_id: d.entity });
@@ -254,6 +407,7 @@ export class ZoneDetail {
     this.camera = null;
     const d = this.controlDevice;
     this.controlDevice = null;
+    this.listing = null;
     this.controlEl.classList.remove('open');
     this.controlEl.hidden = true;
     this.controlEl.innerHTML = '';
@@ -405,6 +559,9 @@ export class ZoneDetail {
   private controlKey(e: KeyboardEvent): boolean {
     const d = this.controlDevice;
     const k = e.key;
+
+    // A light group's lamp list is a plain list: the shared layer moves through it and clicks.
+    if (this.listing) return false;
 
     if (!d || d.type === 'scene' || k === 'Escape' || k === 'Backspace') return false;
 

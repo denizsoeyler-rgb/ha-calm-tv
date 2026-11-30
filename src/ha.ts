@@ -12,6 +12,7 @@ import {
 } from 'home-assistant-js-websocket';
 import * as v from 'valibot';
 import { settings } from './config';
+import { native } from './native';
 
 // Home Assistant's address comes from the TV's settings (or VITE_HA_URL in a browser): see config.ts.
 const haUrl = () => settings.haUrl;
@@ -211,6 +212,17 @@ class HomeAssistant {
       return;
     }
 
+    // A long-lived access token given to the TV with adb (scripts/ha-token.ps1): connect with it,
+    // no sign-in page. It's kept by the Android app, never in this page's storage.
+    const token = native?.haToken?.() ?? '';
+
+    if (token && haUrl()) {
+      this.auth = createLongLivedTokenAuth(haUrl(), token);
+      await this.connect();
+
+      return;
+    }
+
     const callback = new URLSearchParams(location.search).has('auth_callback');
 
     if (!haUrl() || (!callback && !loadTokens())) {
@@ -250,6 +262,8 @@ class HomeAssistant {
     const auth = this.auth;
     this.teardown();
     saveTokens(null);
+    // A token given with adb is forgotten too (it stays valid in Home Assistant until deleted there).
+    native?.forgetHaToken?.();
     this.setStatus('signed-out');
 
     // Home Assistant's own sign-in (in a dashboard) stays: revoking it would sign out the HA app too.
@@ -340,6 +354,8 @@ class HomeAssistant {
     noteSignedOut(why);
     this.teardown();
     saveTokens(null);
+    // Refused: a token given with adb won't work either (deleted in Home Assistant), so forget it.
+    native?.forgetHaToken?.();
     this.setStatus('signed-out');
   }
 

@@ -127,6 +127,11 @@ export const SensorAttributes = v.object({
   device_class: maybeString,
 });
 
+/** Fan: its speed, 0–100 (fans with steps report it too). */
+export const FanAttributes = v.object({
+  percentage: maybeNumber,
+});
+
 export const WeatherAttributes = v.object({
   temperature: maybeNumber,
 });
@@ -135,6 +140,8 @@ export const WeatherAttributes = v.object({
 export const LightGroupAttributes = v.object({
   entity_id: maybeStrings,
   is_hue_group: v.fallback(v.optional(v.boolean()), undefined),
+  /** Hue room or zone: its lamps' names (Hue lists names, not entity ids). */
+  lights: maybeStrings,
 });
 
 // ---------- registries: Home Assistant's areas, floors, devices and entities ----------
